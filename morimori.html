@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>筋肉もりもり森盛り盛り Mobile</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+    <style>
+        * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+        body { margin: 0; overflow: hidden; font-family: sans-serif; background: #e0f7fa; touch-action: none; }
+        #sky-bg { position: absolute; width: 100%; height: 100%; background: linear-gradient(to bottom, #81d4fa, #ffffff 70%, #a5d6a7 100%); z-index: -1; }
+        
+        /* UI：スマホでも見やすいサイズ */
+        #ui { position: absolute; top: 20px; left: 20px; color: #0277bd; font-size: 20px; font-weight: bold; z-index: 10; }
+        
+        /* ゲージ：左手操作用に最適化 */
+        #gauge-container { 
+            position: absolute; bottom: 40px; left: 10px; 
+            width: 180px; background: rgba(255,255,255,0.9); padding: 10px; border-radius: 30px; 
+            display: none; border: 3px solid #0288d1; z-index: 20;
+        }
+        .bar-bg { width: 100%; height: 20px; background: #eee; border-radius: 10px; overflow: hidden; }
+        #pwr-fill { width: 0%; height: 100%; background: #4fc3f7; }
+        .burn { background: linear-gradient(to right, #ffeb3b, #f44336) !important; }
+
+        /* リザルト画面：スマホ全画面対応 */
+        #result-screen { 
+            position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); 
+            background: white; border: 5px solid #0288d1; padding: 25px; text-align: center; 
+            border-radius: 20px; display: none; z-index: 100; width: 90%; max-width: 400px;
+        }
+        #final-pwr { font-size: 60px; font-weight: bold; color: #0288d1; margin: 5px 0; }
+        #macho-rank { font-size: 16px; color: #e91e63; font-weight: bold; min-height: 3.5em; line-height: 1.4; }
+        
+        button { background: #0288d1; border: none; padding: 15px 30px; color: white; font-weight: bold; border-radius: 50px; font-size: 18px; margin-top: 10px; width: 100%; }
+        #god-macho { position: absolute; top: 40%; left: 50%; transform: translate(-50%, -50%) scale(0); font-size: 100px; z-index: 70; transition: transform 0.8s cubic-bezier(0.175, 0.885, 0.32, 1.275); pointer-events: none; }
+        
+        .protein-powder { position: absolute; background: white; border-radius: 50%; pointer-events: none; z-index: 60; animation: fall linear forwards; }
+        @keyframes fall { to { transform: translateY(100vh); opacity: 0; } }
+        .shake { animation: shake 0.1s infinite; }
+        @keyframes shake { 0% { transform: translate(0,0); } 50% { transform: translate(-2px, 2px); } 100% { transform: translate(0,0); } }
+    </style>
+</head>
+<body id="game-body">
+    <div id="sky-bg"></div>
+    <div id="ui">💪 POWER: <span id="live-score">0</span></div>
+    <div id="god-macho">✨💪✨</div>
+    <div id="gauge-container"><div class="bar-bg"><div id="pwr-fill"></div></div></div>
+    
+    <div id="result-screen">
+        <div id="final-pwr">0</div>
+        <div id="macho-rank">判定中...</div>
+        <button onclick="location.reload()">再挑戦（追い込む）</button>
+    </div>
+
+    <script>
+        const { Engine, Render, Runner, Bodies, Composite, Body, Constraint, Events } = Matter;
+        const width = window.innerWidth, height = window.innerHeight;
+        const engine = Engine.create();
+        const render = Render.create({ 
+            element: document.body, engine: engine, 
+            options: { width, height, wireframes: false, background: 'transparent' } 
+        });
+
+        // 地面
+        const ground = Bodies.rectangle(width/2, height - 10, width, 20, { isStatic: true, render: { fillStyle: '#689f38' } });
+        Composite.add(engine.world, ground);
+
+        // スマホ画面に合わせた木々の配置
+        let treeUnits = [];
+        const createTree = (x, y) => {
+            const trunk = Bodies.rectangle(x, y, 15, 40, { isStatic: true, render: { fillStyle: '#8d6e63' } });
+            const leaf = Bodies.circle(x, y - 30, 20, { isStatic: true, render: { fillStyle: '#81c784' } });
+            const glue = Constraint.create({ bodyA: trunk, bodyB: leaf, pointA: { x: 0, y: -20 }, pointB: { x: 0, y: 0 }, stiffness: 0.8, length: 0, render: { visible: false } });
+            treeUnits.push({ trunk, leaf, glue, active: false });
+            Composite.add(engine.world, [trunk, leaf, glue]);
+        };
+
+        const rows = 6; 
+        const startX = width - 40;
+        for (let i = 0; i < rows; i++) {
+            for (let j = 0; j < rows - i; j++) {
+                createTree(startX - (j * 45) - (i * 20), height - 30 - (i * 70));
+            }
+        }
+
+        let state = "WAIT", tick = 0, pwrVal = 0, macho;
+        const ranks = (s) => {
+            if (s >= 100) return "✨ 筋肉の神 ✨<br>宇宙を広背筋で包み込んだ。";
+            if (s >= 95) return "【鞭】95点。惜しいね。<br>その甘さが筋肉に脂肪をつけるんだ。";
+            if (s >= 90) return "【飴】キレてる！キレてるよ！<br>大胸筋が歩いてるみたいだ！";
+            if (s >= 85) return "【鞭】中途半端なエリート。<br>ジムの会費、多めに払っておきな。";
+            if (s >= 80) return "【飴】ナイスバルク！<br>血管の浮き具合が芸術だ。";
+            if (s >= 75) return "【鞭】プロテインの無駄遣い。<br>その筋肉、飾りじゃないの？";
+            if (s >= 70) return "【飴】肩にちっちゃい重機乗せてんのかい！";
+            if (s >= 60) return "【飴】筋肉が喜んで歌ってるよ！";
+            if (s >= 50) return "【飴】腹筋の溝に指が入りそう！";
+            if (s >= 40) return "【鞭】24時間ジムの「幽霊会員」。";
+            if (s >= 30) return "【飴】初心者卒業の予感だね！";
+            if (s >= 20) return "【鞭】湿ったマッチ棒以下の強度。";
+            if (s >= 10) return "【飴】筋肉への関心は認める。";
+            return "【鞭】概念。<br>筋肉という言葉を知らない人。";
+        };
+
+        const handleStart = () => {
+            if (state === "WAIT") { state = "POWERING"; document.getElementById('gauge-container').style.display = "block"; }
+            else if (state === "POWERING") { state = "ROLLING"; document.getElementById('gauge-container').style.display = "none"; launch(); }
+        };
+        window.addEventListener('touchstart', (e) => { e.preventDefault(); handleStart(); }, { passive: false });
+        window.addEventListener('mousedown', handleStart);
+
+        function launch() {
+            const score = Math.floor(pwrVal);
+            const isGod = score >= 99;
+            macho = Bodies.circle(50, height - 80, 35, { density: isGod ? 15 : 3, frictionAir: 0, render: { fillStyle: isGod ? 'gold' : '#ffccbc' } });
+            Composite.add(engine.world, macho);
+            Body.setVelocity(macho, { x: (pwrVal * 0.4) + 12, y: 0 });
+            if(isGod) {
+                setTimeout(() => { document.getElementById('god-macho').style.transform = 'translate(-50%, -50%) scale(1.5)'; }, 500);
+            }
+        }
+
+        function showResult(score) {
+            state = "RESULT";
+            document.getElementById('result-screen').style.display = "block";
+            let current = 0;
+            const timer = setInterval(() => {
+                document.getElementById('final-pwr').innerText = current;
+                document.getElementById('macho-rank').innerHTML = ranks(current);
+                if (current >= score) clearInterval(timer);
+                current++;
+            }, 25);
+        }
+
+        Events.on(engine, 'beforeUpdate', () => {
+            if (state === "ROLLING" && macho) {
+                treeUnits.forEach(unit => {
+                    if (!unit.active && Math.abs(macho.position.x - unit.trunk.position.x) < 150) {
+                        unit.active = true; Body.setStatic(unit.trunk, false); Body.setStatic(unit.leaf, false);
+                        document.body.classList.add('shake'); setTimeout(() => document.body.classList.remove('shake'), 100);
+                    }
+                });
+                if (macho.position.x > width + 100) showResult(Math.floor(pwrVal) >= 99 ? 100 : Math.floor(pwrVal));
+            }
+        });
+
+        (function update() {
+            if (state === "POWERING") {
+                tick++;
+                pwrVal = (Math.sin(tick * 0.25) + 1) * 50;
+                document.getElementById('pwr-fill').style.width = pwrVal + "%";
+                document.getElementById('live-score').innerText = Math.floor(pwrVal);
+                if(pwrVal > 95) document.getElementById('pwr-fill').classList.add('burn'); else document.getElementById('pwr-fill').classList.remove('burn');
+            }
+            requestAnimationFrame(update);
+        })();
+
+        Render.run(render);
+        Runner.run(Runner.create(), engine);
+    </script>
+</body>
+</html>
